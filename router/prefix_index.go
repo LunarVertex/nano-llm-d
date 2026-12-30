@@ -3,6 +3,7 @@ package router
 import (
 	"container/list"
 	"encoding/json"
+	"strings"
 	"sync"
 )
 
@@ -81,11 +82,24 @@ func parsePrefixPayload(prefix []byte) *InferenceRequest {
 		MaxTokens int    `json:"max_tokens"`
 		Stream    *bool  `json:"stream"`
 		Messages  []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prefix, &payload); err == nil {
+	var contents []string
+	parseErr := json.Unmarshal(prefix, &payload)
+	if parseErr == nil {
+		contents = make([]string, 0, len(payload.Messages))
+		for _, m := range payload.Messages {
+			text, err := messageContentText(m.Content)
+			if err != nil {
+				parseErr = err
+				break
+			}
+			contents = append(contents, text)
+		}
+	}
+	if parseErr == nil {
 		req.Model = payload.Model
 		if payload.MaxTokens > 0 {
 			req.MaxTokens = payload.MaxTokens
@@ -94,10 +108,10 @@ func parsePrefixPayload(prefix []byte) *InferenceRequest {
 			req.Stream = *payload.Stream
 		}
 		bh := newBlockHasher()
-		for _, m := range payload.Messages {
+		for i, m := range payload.Messages {
 			bh.writeString(m.Role)
 			bh.writeByte(':')
-			bh.writeString(m.Content)
+			bh.writeString(contents[i])
 			bh.writeByte('\n')
 		}
 		bh.writeString(payload.Prompt)
@@ -108,6 +122,39 @@ func parsePrefixPayload(prefix []byte) *InferenceRequest {
 	}
 	req.PromptBytes = len(prefix)
 	return req
+}
+
+// messageContentText flattens OpenAI message content to its text: a plain
+// string, null (assistant tool-call turns), or an array of content parts
+// ({"type":"text","text":...}) as sent by most chat clients. Non-text parts
+// contribute no text, matching the mock worker's canonical prompt.
+func messageContentText(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text, nil
+	}
+	var parts []struct {
+		Type string          `json:"type"`
+		Text json.RawMessage `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	for _, part := range parts {
+		switch part.Type {
+		case "", "text", "input_text", "output_text":
+			var text string
+			if err := json.Unmarshal(part.Text, &text); err != nil {
+				return "", err
+			}
+			sb.WriteString(text)
+		}
+	}
+	return sb.String(), nil
 }
 
 type radixNode struct {

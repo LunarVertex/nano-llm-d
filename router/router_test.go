@@ -82,3 +82,29 @@ func TestInspectRequestLargeBodyStitching(t *testing.T) {
 		t.Fatalf("stitched body mismatch: got %d bytes, want %d bytes", len(restored), len(largePayload))
 	}
 }
+
+func TestParsePrefixPayloadArrayAndNullContent(t *testing.T) {
+	// OpenAI chat clients commonly send content as an array of parts, and
+	// assistant tool-call messages carry content:null. Both must parse to the
+	// same routing metadata/hashes as the equivalent plain-string form
+	// instead of falling back to hashing the raw JSON.
+	plain := parsePrefixPayload([]byte(`{"model":"m","max_tokens":64,"stream":false,"messages":[` +
+		`{"role":"system","content":"shared system prompt"},` +
+		`{"role":"assistant","content":""},` +
+		`{"role":"user","content":"hello"}]}`))
+	parts := parsePrefixPayload([]byte(`{"model":"m","max_tokens":64,"stream":false,"messages":[` +
+		`{"role":"system","content":[{"type":"text","text":"shared system "},{"type":"text","text":"prompt"}]},` +
+		`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},` +
+		`{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/x.png"},"text":123},{"type":"text","text":"hello"}]}]}`))
+	if parts.Model != "m" || parts.MaxTokens != 64 || parts.Stream {
+		t.Fatalf("array-content metadata lost: %+v", parts)
+	}
+	if len(parts.BlockHashes) != len(plain.BlockHashes) {
+		t.Fatalf("hash count differs: parts=%v plain=%v", parts.BlockHashes, plain.BlockHashes)
+	}
+	for i := range plain.BlockHashes {
+		if parts.BlockHashes[i] != plain.BlockHashes[i] {
+			t.Fatalf("block %d hash differs: parts=%v plain=%v", i, parts.BlockHashes, plain.BlockHashes)
+		}
+	}
+}

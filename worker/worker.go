@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -38,6 +39,47 @@ func DefaultConfig(id string) Config {
 type ChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+}
+
+// UnmarshalJSON accepts OpenAI content as a plain string, null (assistant
+// tool-call turns), or an array of content parts, flattening text parts so
+// the canonical prompt matches the router's prefix hashing.
+func (m *ChatMessage) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Role = raw.Role
+	m.Content = ""
+	if len(raw.Content) == 0 || string(raw.Content) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw.Content, &m.Content); err == nil {
+		return nil
+	}
+	var parts []struct {
+		Type string          `json:"type"`
+		Text json.RawMessage `json:"text"`
+	}
+	if err := json.Unmarshal(raw.Content, &parts); err != nil {
+		return err
+	}
+	var sb strings.Builder
+	for _, part := range parts {
+		switch part.Type {
+		case "", "text", "input_text", "output_text":
+			var text string
+			if err := json.Unmarshal(part.Text, &text); err != nil {
+				return err
+			}
+			sb.WriteString(text)
+		}
+	}
+	m.Content = sb.String()
+	return nil
 }
 
 type ChatRequest struct {

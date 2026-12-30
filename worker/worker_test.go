@@ -109,3 +109,35 @@ func TestWorkerSSEStreamingAndCacheSpeedup(t *testing.T) {
 		t.Fatalf("expected warm request (%v) to be faster than cold request (%v)", warmDur, coldDur)
 	}
 }
+
+func TestWorkerAcceptsArrayAndNullContent(t *testing.T) {
+	w := New(Config{ID: "test-parts", CacheCapacityBlocks: 32, MaxConcurrency: 2})
+	url, shutdown, err := w.StartServer("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	body := `{"model":"m","max_tokens":2,"stream":false,"messages":[` +
+		`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},` +
+		`{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/x.png"},"text":123},{"type":"text","text":"hello"}]}]}`
+	resp, err := http.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, raw)
+	}
+}
+
+func TestChatMessageUnmarshalFlattensTextParts(t *testing.T) {
+	var msg ChatMessage
+	err := json.Unmarshal([]byte(`{"role":"user","content":[{"type":"text","text":"hel"},{"type":"image_url","image_url":{"url":"u"}},{"type":"text","text":"lo"}]}`), &msg)
+	if err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if msg.Content != "hello" {
+		t.Fatalf("Content = %q, want %q", msg.Content, "hello")
+	}
+}
